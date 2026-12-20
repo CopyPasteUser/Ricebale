@@ -840,8 +840,11 @@ impl RicebaleApp {
                         .0;
                     ui.painter()
                         .rect_filled(bar, CornerRadius::same(4), p.border);
-                    let fill_rect =
-                        Rect::from_min_size(bar.min, Vec2::new(bar.width() * ratio, bar.height()));
+                    let saved_frac = if uncomp > 0 { 1.0 - ratio } else { 0.0 };
+                    let fill_rect = Rect::from_min_size(
+                        bar.min,
+                        Vec2::new(bar.width() * saved_frac, bar.height()),
+                    );
                     ui.painter()
                         .rect_filled(fill_rect, CornerRadius::same(4), p.accent);
                     ui.add_space(4.0);
