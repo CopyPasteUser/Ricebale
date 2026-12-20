@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=RiceBale
+GenericName=Archive Manager
+GenericName[de]=Archivverwaltung
+Comment=A lightweight riceable archive manager
+Comment[de]=Eine schlanke, riceable Archivverwaltung
+Exec=ricebale %f
+Icon=ricebale
+Terminal=false
+Categories=Utility;Archiving;Compression;
+MimeType=application/zip;application/x-tar;application/gzip;application/x-compressed-tar;application/x-7z-compressed;
+Keywords=archive;zip;tar;7z;extract;compress;
+StartupNotify=true
+StartupWMClass=ricebale
