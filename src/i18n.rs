@@ -126,6 +126,7 @@ static German: &[(&str, &str)] = &[
     ("Windows 10", "Windows 10"),
     ("Luna", "Luna"),
     ("Mac", "Mac"),
+    ("Phantom", "Phantom"),
     ("System (follow rice)", "System (folgt dem Rice)"),
     ("More", "Mehr"),
     ("About RiceBale", "Über RiceBale"),

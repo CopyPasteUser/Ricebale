@@ -1,6 +1,9 @@
 //! Settings (`~/.config/ricebale/config.toml`) and rice/skin selection.
 use serde::{Deserialize, Serialize};
-use std::{env, fs, io, path::PathBuf};
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -11,10 +14,18 @@ pub enum Theme {
     Windows10,
     Luna,
     Macos,
+    /// Original noir-comic skin.
+    Phantom,
 }
 
 impl Theme {
-    pub const OFFERED: [Self; 4] = [Self::System, Self::Windows10, Self::Luna, Self::Macos];
+    pub const OFFERED: [Self; 5] = [
+        Self::System,
+        Self::Windows10,
+        Self::Luna,
+        Self::Macos,
+        Self::Phantom,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -22,6 +33,7 @@ impl Theme {
             Self::Windows10 => "Windows 10",
             Self::Luna => "Luna",
             Self::Macos => "Mac",
+            Self::Phantom => "Phantom",
         }
     }
 
@@ -36,6 +48,18 @@ impl Theme {
             "windows10" | "windows-10" | "win10" | "10" | "cobalt" => Some(Self::Windows10),
             "xp" | "xp-luna" | "windows-xp" | "windowsxp" | "luna" => Some(Self::Luna),
             "macos" | "mac-os" | "mac" | "macrice" | "meridian" => Some(Self::Macos),
+            "phantom" | "noir" | "noir-comic" => Some(Self::Phantom),
+            _ => None,
+        }
+    }
+
+    /// Strict mapping of a RiceBowl recipe id (from `.active-recipe`) to a skin.
+    pub fn from_recipe_id(id: &str) -> Option<Self> {
+        match id {
+            "win10" => Some(Self::Windows10),
+            "xp-luna-columns" | "xp-luna" => Some(Self::Luna),
+            "meridian" => Some(Self::Macos),
+            "phantom" => Some(Self::Phantom),
             _ => None,
         }
     }
@@ -52,18 +76,82 @@ impl Theme {
 
 /// Detect the active RiceBowl rice:
 /// 1. Explicit overrides `RICEBOWL_RICE` / `RICEBOWL_THEME`.
-/// 2. Live `base_theme` from `RICEBOWL_RICEFIELD_THEME_FILE`.
-/// 3. Fallback `RICEBOWL_DE_RECIPE` (exported at login; may be stale after runtime switch).
+/// 2. Live RiceBowl selection file `ricebowl/recipes/.active-recipe`.
+/// 3. Live `base_theme` from `RICEBOWL_RICEFIELD_THEME_FILE`.
+/// 4. Fallback `RICEBOWL_DE_RECIPE` (exported at login; may be stale after runtime switch).
 pub fn detect_rice() -> Option<Theme> {
     detect_rice_from(
         |key| env::var(key).ok(),
         |path| fs::read_to_string(path).ok(),
+        read_active_recipe,
     )
+}
+
+/// Maximum accepted size of the `.active-recipe` selection file.
+const ACTIVE_RECIPE_MAX_BYTES: u64 = 2048;
+
+/// Path of the RiceBowl selection file, from an injectable environment.
+pub fn active_recipe_path(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    if let Some(base) = var("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        let base = PathBuf::from(base);
+        if base.is_absolute() {
+            return Some(base.join("ricebowl/recipes/.active-recipe"));
+        }
+    }
+    let home = var("HOME").filter(|v| !v.is_empty())?;
+    Some(PathBuf::from(home).join(".config/ricebowl/recipes/.active-recipe"))
+}
+
+/// Reads the selection file only if it is a regular file (no symlink) owned by the
+/// current user, not accessible to group/other and at most 2 KiB.
+pub fn read_checked_file(path: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::symlink_metadata(path).ok()?;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    if !meta.file_type().is_file()
+        || meta.uid() != euid
+        || meta.mode() & 0o077 != 0
+        || meta.len() > ACTIVE_RECIPE_MAX_BYTES
+    {
+        return None;
+    }
+    fs::read_to_string(path).ok()
+}
+
+fn read_active_recipe() -> Option<String> {
+    read_checked_file(&active_recipe_path(|k| env::var(k).ok())?)
+}
+
+/// Minimal strict extraction of `"active":"<id>"` from the selection file (no JSON crate).
+pub fn parse_active_recipe(text: &str) -> Option<String> {
+    let text = text.trim();
+    if !(text.starts_with('{') && text.ends_with('}')) {
+        return None;
+    }
+    let mut from = 0;
+    while let Some(pos) = text[from..].find("\"active\"") {
+        let after = from + pos + "\"active\"".len();
+        from = after;
+        let rest = text[after..].trim_start();
+        let Some(rest) = rest.strip_prefix(':') else {
+            continue;
+        };
+        let rest = rest.trim_start().strip_prefix('"')?;
+        let id = &rest[..rest.find('"')?];
+        let mut chars = id.chars();
+        let valid = (2..=32).contains(&id.len())
+            && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        return valid.then(|| id.to_owned());
+    }
+    None
 }
 
 pub fn detect_rice_from(
     var: impl Fn(&str) -> Option<String>,
     read: impl Fn(&str) -> Option<String>,
+    active_recipe: impl Fn() -> Option<String>,
 ) -> Option<Theme> {
     for key in ["RICEBOWL_RICE", "RICEBOWL_THEME"] {
         if let Some(theme) = var(key)
@@ -72,6 +160,12 @@ pub fn detect_rice_from(
         {
             return Some(theme);
         }
+    }
+    if let Some(theme) = active_recipe()
+        .and_then(|text| parse_active_recipe(&text))
+        .and_then(|id| Theme::from_recipe_id(&id))
+    {
+        return Some(theme);
     }
     if let Some(theme) = var("RICEBOWL_RICEFIELD_THEME_FILE")
         .and_then(|file| read(&file))
@@ -218,9 +312,11 @@ mod tests {
             _ => None,
         };
         assert_eq!(
-            detect_rice_from(live_and_stale, |_| Some(
-                "base_theme = \"xp-luna\"\n".to_owned()
-            )),
+            detect_rice_from(
+                live_and_stale,
+                |_| Some("base_theme = \"xp-luna\"\n".to_owned()),
+                || None
+            ),
             Some(Theme::Luna)
         );
         let explicit = |k: &str| match k {
@@ -229,7 +325,11 @@ mod tests {
             _ => None,
         };
         assert_eq!(
-            detect_rice_from(explicit, |_| Some("base_theme = \"xp-luna\"\n".to_owned())),
+            detect_rice_from(
+                explicit,
+                |_| Some("base_theme = \"xp-luna\"\n".to_owned()),
+                || None
+            ),
             Some(Theme::Windows10)
         );
     }
@@ -251,5 +351,123 @@ mod tests {
         assert!(!resolve_dark(Appearance::Light, Some(true), || true));
         assert!(resolve_dark(Appearance::Dark, Some(false), || false));
         assert!(resolve_dark(Appearance::Auto, Some(true), || false));
+    }
+
+    const SEL: &str =
+        r#"{"schema_version":2,"active":"phantom","previous":"win10","active_sha256":"ab"}"#;
+
+    #[test]
+    fn phantom_parses_and_round_trips() {
+        for name in ["phantom", "noir", "Noir-Comic"] {
+            assert_eq!(Theme::parse(name), Some(Theme::Phantom));
+        }
+        assert_eq!(Theme::Phantom.label(), "Phantom");
+        assert!(Theme::OFFERED.contains(&Theme::Phantom));
+        let s = Settings {
+            theme: Theme::Phantom,
+            ..Settings::default()
+        };
+        let text = toml::to_string_pretty(&s).unwrap();
+        assert!(text.contains("theme = \"phantom\""));
+        assert_eq!(Settings::parse(&text).unwrap(), s);
+    }
+
+    #[test]
+    fn active_recipe_maps_ids() {
+        for (id, theme) in [
+            ("win10", Theme::Windows10),
+            ("xp-luna-columns", Theme::Luna),
+            ("xp-luna", Theme::Luna),
+            ("meridian", Theme::Macos),
+            ("phantom", Theme::Phantom),
+        ] {
+            let text = format!("{{\"schema_version\":1,\"active\":\"{id}\",\"previous\":\"x\"}}");
+            let got = detect_rice_from(|_| None, |_| None, || Some(text.clone()));
+            assert_eq!(got, Some(theme), "{id}");
+        }
+        let unknown = "{\"active\":\"other\"}".to_owned();
+        assert_eq!(
+            detect_rice_from(|_| None, |_| None, || Some(unknown.clone())),
+            None
+        );
+    }
+
+    #[test]
+    fn active_recipe_precedence() {
+        let vars = |k: &str| match k {
+            "RICEBOWL_RICEFIELD_THEME_FILE" => Some("/run/rf.toml".to_owned()),
+            "RICEBOWL_DE_RECIPE" => Some("meridian".to_owned()),
+            _ => None,
+        };
+        let profile = |_: &str| Some("base_theme = \"win7\"\n".to_owned());
+        let got = detect_rice_from(vars, profile, || Some(SEL.to_owned()));
+        assert_eq!(got, Some(Theme::Phantom));
+        let explicit = |k: &str| (k == "RICEBOWL_RICE").then(|| "cobalt".to_owned());
+        let got = detect_rice_from(explicit, |_| None, || Some(SEL.to_owned()));
+        assert_eq!(got, Some(Theme::Windows10));
+        let de = |k: &str| (k == "RICEBOWL_DE_RECIPE").then(|| "phantom".to_owned());
+        assert_eq!(
+            detect_rice_from(de, |_| None, || None),
+            Some(Theme::Phantom)
+        );
+    }
+
+    #[test]
+    fn malformed_active_recipe_is_ignored() {
+        for bad in [
+            "",
+            "garbage",
+            "{\"active\":\"Phantom\"}",
+            "{\"active\":\"p\"}",
+            "{\"active\":phantom}",
+            "{\"previous\":\"phantom\"}",
+            "{\"active\":\"phantom\"",
+        ] {
+            assert_eq!(parse_active_recipe(bad), None, "{bad:?}");
+        }
+        assert_eq!(parse_active_recipe(SEL).as_deref(), Some("phantom"));
+    }
+
+    #[test]
+    fn active_recipe_file_checks() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = env::temp_dir().join(format!("ricebale-ar-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ok");
+        fs::write(&file, SEL).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(read_checked_file(&file).as_deref(), Some(SEL));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(read_checked_file(&file), None, "group/other readable");
+        let big = dir.join("big");
+        fs::write(&big, " ".repeat(3000)).unwrap();
+        fs::set_permissions(&big, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(read_checked_file(&big), None, "oversized");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.join("link");
+        symlink(&file, &link).unwrap();
+        assert_eq!(read_checked_file(&link), None, "symlink");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn active_recipe_path_rules() {
+        let xdg = |k: &str| (k == "XDG_CONFIG_HOME").then(|| "/x/cfg".to_owned());
+        assert_eq!(
+            active_recipe_path(xdg),
+            Some(PathBuf::from("/x/cfg/ricebowl/recipes/.active-recipe"))
+        );
+        let rel = |k: &str| match k {
+            "XDG_CONFIG_HOME" => Some("rel".to_owned()),
+            "HOME" => Some("/home/u".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            active_recipe_path(rel),
+            Some(PathBuf::from(
+                "/home/u/.config/ricebowl/recipes/.active-recipe"
+            ))
+        );
     }
 }

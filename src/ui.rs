@@ -145,6 +145,7 @@ pub struct RicebaleApp {
     icon_tex: Option<egui::TextureHandle>,
     bench_started: Option<Instant>,
     last_title: String,
+    was_focused: bool,
 }
 
 pub fn app_icon() -> Option<egui::IconData> {
@@ -187,6 +188,7 @@ impl RicebaleApp {
             icon_tex: None,
             bench_started: None,
             last_title: String::new(),
+            was_focused: true,
         };
         if let Some(path) = file {
             app.open_archive(path);
@@ -210,6 +212,29 @@ impl RicebaleApp {
         config::resolve_dark(appearance, system_dark, || {
             ctx.system_theme().is_some_and(|t| t == egui::Theme::Dark)
         })
+    }
+
+    /// Section/column heading: bold-style uppercase in the Phantom skin only.
+    fn head(&self, key: &'static str) -> String {
+        let text = self.t(key);
+        if self.skin == Theme::Phantom {
+            text.to_uppercase()
+        } else {
+            text.to_owned()
+        }
+    }
+
+    /// Re-detect the active rice (cheap) for the `system` skin; only a real change re-applies.
+    fn refresh_rice(&mut self, ctx: &egui::Context) {
+        if self.settings.theme != Theme::System {
+            return;
+        }
+        let next = self.settings.theme.resolve(config::detect_rice());
+        if next != self.skin {
+            self.skin = next;
+            self.apply_theme_and_dark(ctx);
+            ctx.request_repaint();
+        }
     }
 
     fn t(&self, key: &'static str) -> &'static str {
@@ -298,7 +323,13 @@ impl RicebaleApp {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
+        let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
+        if focused && !self.was_focused {
+            self.refresh_rice(ctx);
+        }
+        self.was_focused = focused;
         if let Some(dark) = self._scheme_watcher.take_change() {
+            self.refresh_rice(ctx);
             self.system_dark = Some(dark);
             let next =
                 Self::compute_dark(self.skin, self.settings.appearance, self.system_dark, ctx);
@@ -1001,28 +1032,28 @@ impl RicebaleApp {
                 ui.painter().text(
                     Pos2::new(header_rect.left() + 34.0, header_rect.center().y),
                     Align2::LEFT_CENTER,
-                    self.t("Name"),
+                    self.head("Name"),
                     FontId::proportional(12.5),
                     p.subtle,
                 );
                 ui.painter().text(
                     Pos2::new(col_size, header_rect.center().y),
                     Align2::RIGHT_CENTER,
-                    self.t("Size"),
+                    self.head("Size"),
                     FontId::proportional(12.5),
                     p.subtle,
                 );
                 ui.painter().text(
                     Pos2::new(col_comp, header_rect.center().y),
                     Align2::RIGHT_CENTER,
-                    self.t("Compressed"),
+                    self.head("Compressed"),
                     FontId::proportional(12.5),
                     p.subtle,
                 );
                 ui.painter().text(
                     Pos2::new(col_ratio + 42.0, header_rect.center().y),
                     Align2::RIGHT_CENTER,
-                    self.t("Ratio"),
+                    self.head("Ratio"),
                     FontId::proportional(12.5),
                     p.subtle,
                 );
