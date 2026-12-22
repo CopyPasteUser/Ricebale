@@ -15,9 +15,9 @@ rice of [RiceBowl](https://github.com/CopyPasteUser/Ricebowl) and works fine wit
 
 </div>
 
-| Windows 10 | XP Luna |
+| Cobalt | Luna |
 | :---: | :---: |
-| [![RiceBale in the Windows 10 look](docs/screenshots/windows10.png)](docs/screenshots/windows10.png) | [![RiceBale in the XP Luna look](docs/screenshots/luna.png)](docs/screenshots/luna.png) |
+| [![RiceBale in the Cobalt look](docs/screenshots/windows10.png)](docs/screenshots/windows10.png) | [![RiceBale in the Luna look](docs/screenshots/luna.png)](docs/screenshots/luna.png) |
 | **Meridian (macOS-like)** | **Phantom** |
 | [![RiceBale in the Meridian look](docs/screenshots/macos.png)](docs/screenshots/macos.png) | [![RiceBale in the Phantom look](docs/screenshots/phantom.png)](docs/screenshots/phantom.png) |
 
@@ -77,7 +77,7 @@ Labels show `Ctrl` (German UI shows `Strg` / `Umschalt` / `Entf`).
 
 ## Skins
 
-- **Windows 10**: flat top toolbar, breadcrumb bar, clean table and status bar. Complete light
+- **Cobalt** ("Windows 10" in the theme menu): flat top toolbar, breadcrumb bar, clean table and status bar. Complete light
   and dark palettes.
 - **Luna**: XP-style beige menu bar (`File` / `View` / `Help`), toolbar, sunken white table and
   status bar. Stays light, like XP.
@@ -87,7 +87,7 @@ Labels show `Ctrl` (German UI shows `Strg` / `Umschalt` / `Entf`).
   slanted controls.
 - **System**: follows the active RiceBowl rice live: explicit `RICEBOWL_RICE` / `RICEBOWL_THEME`,
   then `base_theme` from `RICEBOWL_RICEFIELD_THEME_FILE`, then `RICEBOWL_DE_RECIPE`, falling back
-  to Windows 10.
+  to Cobalt.
 
 ## Configuration
 
