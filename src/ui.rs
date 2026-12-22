@@ -1,12 +1,14 @@
-//! The egui front end for RiceBale: three genuinely distinct skins.
+//! The egui front end for RiceBale: four genuinely distinct skins.
 //!
 //! * Windows 10: flat top toolbar, breadcrumb bar, clean table, bottom status bar.
 //! * Luna: XP beige menu bar, 3D bevel toolbar, sunken white table, sunken status bar.
 //! * Meridian (Mac): unified rounded toolbar, left archive summary sidebar, clean list.
+//! * Phantom: noir-comic style (own frame, slanted toolbar, table on a paper card).
 use crate::{
     archive::{self, ArchiveEntry, ArchiveFormat},
     config::{self, Appearance, Language, MAX_RECENT, Settings, Theme},
     i18n::{Lang, shortcut_label, tr},
+    phantom::{self, Tone},
     skin::{self, Palette, rgb},
     system_scheme,
 };
@@ -214,7 +216,7 @@ impl RicebaleApp {
         })
     }
 
-    /// Section/column heading: bold-style uppercase in the Phantom skin only.
+    /// Dialog title: uppercase in the Phantom skin only.
     fn head(&self, key: &'static str) -> String {
         let text = self.t(key);
         if self.skin == Theme::Phantom {
@@ -440,6 +442,21 @@ impl RicebaleApp {
         } else {
             self.current_dir.clear();
         }
+    }
+
+    /// A click selects the row, a double click enters a folder.
+    fn row_clicked(&mut self, resp: &egui::Response, key: String, is_dir: bool) {
+        if resp.double_clicked() && is_dir {
+            self.current_dir = key;
+            self.selected.clear();
+        } else if resp.clicked() {
+            self.selected.clear();
+            self.selected.insert(key);
+        }
+    }
+
+    fn open_open_dialog(&mut self) {
+        self.dialog = Some(Dialog::Open(DirBrowser::new(self.default_dir(), false)));
     }
 
     fn open_extract_dialog(&mut self, only: Option<HashSet<String>>) {
@@ -906,6 +923,367 @@ impl RicebaleApp {
             });
     }
 
+    fn show_phantom(&mut self, ctx: &egui::Context, p: Palette) {
+        let name = self
+            .archive_path
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        phantom::caption(ctx, "RiceBale", &name, self.lang == Lang::De);
+        self.phantom_toolbar(ctx);
+        self.phantom_status(ctx);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ctx, |ui| {
+                let full = ui.max_rect();
+                phantom::backdrop(ui.painter(), full, p.dark);
+                let area = full.shrink2(Vec2::new(14.0, 10.0));
+                let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(area));
+                if self.archive_path.is_none() {
+                    self.phantom_empty(ui, p);
+                    return;
+                }
+                self.phantom_crumbs(ui, p);
+                ui.add_space(6.0);
+                let card = ui.available_rect_before_wrap();
+                phantom::card(ui.painter(), card, p.panel_bg, p.border);
+                let inner = Rect::from_min_max(card.min, card.max - Vec2::splat(5.0))
+                    .shrink2(Vec2::new(10.0, 8.0));
+                let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(inner));
+                ui.set_clip_rect(inner);
+                self.phantom_table(ui, p);
+            });
+    }
+
+    fn phantom_toolbar(&mut self, ctx: &egui::Context) {
+        let has_archive = self.archive_path.is_some();
+        let has_sel = !self.selected.is_empty();
+        let buttons = [
+            ("Open", Tone::Main, true, ""),
+            (
+                "Extract all",
+                Tone::Light,
+                has_archive,
+                "Open an archive first.",
+            ),
+            (
+                "Extract selected",
+                Tone::Light,
+                has_sel,
+                "Select an entry first.",
+            ),
+            ("New archive", Tone::Dark, true, ""),
+        ];
+        // Filter and menu move to a second row when the window is narrow.
+        let needed: f32 = buttons
+            .iter()
+            .map(|(key, ..)| {
+                let caps = self.t(key).to_uppercase();
+                phantom::text_width(ctx, &caps, phantom::font(ctx, 13.0))
+                    + 2.0 * phantom::SKEW
+                    + 25.0
+            })
+            .sum::<f32>()
+            + 220.0;
+        let wrap = needed > ctx.content_rect().width() - 28.0;
+        egui::TopBottomPanel::top("phantom-tools")
+            .exact_height(if wrap { 80.0 } else { 44.0 })
+            .frame(
+                egui::Frame::NONE
+                    .fill(phantom::INK)
+                    .inner_margin(Margin::symmetric(14, 8)),
+            )
+            .show_separator_line(false)
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
+                ui.horizontal(|ui| {
+                    for (key, tone, enabled, why) in buttons {
+                        let label = self.t(key);
+                        let resp = phantom::button(ui, label, label, tone, enabled);
+                        if !enabled {
+                            resp.on_hover_text(self.t(why));
+                        } else if resp.clicked() {
+                            match key {
+                                "Open" => self.open_open_dialog(),
+                                "Extract all" => self.open_extract_dialog(None),
+                                "Extract selected" => {
+                                    let selected = self.selected.clone();
+                                    self.open_extract_dialog(Some(selected));
+                                }
+                                _ => self.open_create_dialog(),
+                            }
+                        }
+                    }
+                    if !wrap {
+                        self.phantom_filter(ctx, ui);
+                    }
+                });
+                if wrap {
+                    ui.horizontal(|ui| self.phantom_filter(ctx, ui));
+                }
+            });
+    }
+
+    /// Menu button and filter plate, right-aligned in the current row.
+    fn phantom_filter(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let size = Vec2::new(ui.available_width(), 28.0);
+        let layout = egui::Layout::right_to_left(Align::Center);
+        ui.allocate_ui_with_layout(size, layout, |ui| {
+            let more = phantom::button(ui, "•••", self.t("More"), Tone::Dark, true)
+                .on_hover_text(self.t("More"));
+            let style = skin::menu_popup_style(self.skin, self.dark);
+            egui::Popup::menu(&more).show(|ui| {
+                style.apply(ui.style_mut());
+                self.settings_menu_contents(ctx, ui);
+            });
+            let width = ui.available_width().min(200.0);
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 26.0), Sense::hover());
+            let line = Stroke::new(2.0_f32, phantom::RED);
+            let plate = phantom::slant(rect, phantom::SKEW);
+            phantom::quad(ui.painter(), plate, phantom::PAPER, line);
+            let inner = rect.shrink2(Vec2::new(12.0, 3.0));
+            let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(inner));
+            let visuals = ui.visuals_mut();
+            visuals.override_text_color = Some(phantom::INK);
+            visuals.weak_text_color = Some(phantom::INK.gamma_multiply(0.6));
+            visuals.text_cursor.stroke.color = phantom::INK;
+            let hint = tr(self.lang, "Filter...");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.filter)
+                    .frame(false)
+                    .hint_text(hint)
+                    .desired_width(inner.width()),
+            );
+        });
+    }
+
+    fn phantom_status(&self, ctx: &egui::Context) {
+        let german = self.lang == Lang::De;
+        let values = match self.archive_format {
+            Some(format) => vec![
+                format!("{} {}", self.file_count(), self.t("Items")),
+                format!(
+                    "{}: {}",
+                    self.t("Uncompressed"),
+                    archive::format_size(self.total_uncompressed(), german)
+                ),
+                format!(
+                    "{}: {}",
+                    self.t("Archive size"),
+                    archive::format_size(self.archive_file_size, german)
+                ),
+                format.label().to_owned(),
+            ],
+            None => vec![self.t("No archive open").to_owned()],
+        };
+        egui::TopBottomPanel::bottom("phantom-status")
+            .exact_height(30.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(phantom::INK)
+                    .inner_margin(Margin::symmetric(14, 0)),
+            )
+            .show_separator_line(false)
+            .show(ctx, |ui| {
+                let rect = ui.max_rect();
+                let mut x = rect.left();
+                for (index, value) in values.iter().enumerate() {
+                    let mut put = |text: &str, color: Color32| {
+                        let pos = Pos2::new(x, rect.center().y - 1.0);
+                        let font = FontId::proportional(12.0);
+                        let room = rect.right() - x;
+                        if room > 16.0 {
+                            let at = Align2::LEFT_CENTER;
+                            let used =
+                                phantom::text(ui.painter(), pos, at, text, font, color, room);
+                            x = used.right() + 9.0;
+                        }
+                    };
+                    if index > 0 {
+                        put("//", phantom::RED_HOT);
+                    }
+                    put(value, phantom::PAPER);
+                }
+            });
+    }
+
+    /// The path as slanted tags: white parents, the current folder in crimson.
+    fn phantom_crumbs(&mut self, ui: &mut egui::Ui, p: Palette) {
+        let mut target = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+            if !self.current_dir.is_empty() {
+                let up = phantom::button(ui, "↑", self.t("Up"), Tone::Dark, true)
+                    .on_hover_text(self.t("Up"));
+                if up.clicked() {
+                    self.go_up();
+                }
+            }
+            let current = self.current_dir.is_empty();
+            let root = self.t("Root").to_uppercase();
+            let font = phantom::font(ui.ctx(), 13.0);
+            if crumb(ui, &root, font, current, p).clicked() {
+                target = Some(String::new());
+            }
+            let mut acc = String::new();
+            let count = self.current_dir.split('/').count();
+            for (i, part) in self.current_dir.split('/').enumerate() {
+                if part.is_empty() {
+                    continue;
+                }
+                if !acc.is_empty() {
+                    acc.push('/');
+                }
+                acc.push_str(part);
+                // Folder names are user data: normal font, own spelling.
+                let font = FontId::proportional(13.0);
+                if crumb(ui, part, font, i + 1 == count, p).clicked() {
+                    target = Some(acc.clone());
+                }
+            }
+        });
+        if let Some(dir) = target {
+            self.current_dir = dir;
+        }
+    }
+
+    fn phantom_empty(&mut self, ui: &mut egui::Ui, p: Palette) {
+        let area = ui.max_rect();
+        let size = Vec2::new(area.width().min(440.0), area.height().min(230.0));
+        let card = Rect::from_center_size(area.center(), size);
+        phantom::card(ui.painter(), card, p.panel_bg, p.border);
+        let mid = card.center().x - 2.0;
+        let at = |y: f32| Pos2::new(mid, card.center().y + y);
+        let line = Stroke::new(2.0_f32, p.text);
+        phantom::star(ui.painter(), at(-68.0), 24.0, phantom::RED, line);
+        let width = card.width() - 32.0;
+        let head = self.t("No archive open").to_uppercase();
+        let font = phantom::fitted(ui.ctx(), &head, 28.0, width);
+        let center = Align2::CENTER_CENTER;
+        phantom::text(ui.painter(), at(-20.0), center, &head, font, p.text, width);
+        phantom::text(
+            ui.painter(),
+            at(14.0),
+            center,
+            self.t("Open a ZIP, TAR, TAR.GZ or 7z archive."),
+            FontId::proportional(13.0),
+            p.subtle,
+            width,
+        );
+        let slot = Rect::from_center_size(at(58.0), Vec2::new(110.0, 30.0));
+        let layout = egui::Layout::top_down(Align::Center);
+        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(layout));
+        let label = self.t("Open");
+        if phantom::button(ui, label, label, Tone::Main, true).clicked() {
+            self.open_open_dialog();
+        }
+    }
+
+    fn phantom_table(&mut self, ui: &mut egui::Ui, p: Palette) {
+        let german = self.lang == Lang::De;
+        let rows = self.visible_rows();
+        let (header, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
+        // Right edges of the three number columns; rows keep a scrollbar gutter.
+        let right = header.right() - 20.0;
+        let columns = [right - 214.0, right - 108.0, right];
+        let name_x = header.left() + 36.0;
+        let y = header.center().y - 2.0;
+        let title = |x: f32, anchor: Align2, key: &'static str| {
+            let text = self.t(key).to_uppercase();
+            let font = phantom::font(ui.ctx(), 14.0);
+            phantom::text(
+                ui.painter(),
+                Pos2::new(x, y),
+                anchor,
+                &text,
+                font,
+                p.text,
+                104.0,
+            );
+        };
+        title(name_x, Align2::LEFT_CENTER, "Name");
+        for (x, key) in columns.into_iter().zip(["Size", "Compressed", "Ratio"]) {
+            title(x, Align2::RIGHT_CENTER, key);
+        }
+        ui.painter().hline(
+            header.x_range(),
+            header.bottom() - 2.0,
+            Stroke::new(3.0_f32, phantom::RED),
+        );
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for row in rows {
+                    let (rect, resp) = ui
+                        .allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+                    let (key, name, is_dir, size, comp) = row_parts(row);
+                    let selected = self.selected.contains(&key);
+                    resp.widget_info(|| {
+                        WidgetInfo::labeled(WidgetType::Button, true, name.clone())
+                    });
+                    let painter = ui.painter();
+                    let bar = rect.shrink2(Vec2::new(0.0, 1.0));
+                    if selected {
+                        let plate = phantom::slant(bar, phantom::SKEW);
+                        phantom::quad(painter, plate, phantom::RED, Stroke::NONE);
+                    } else if resp.hovered() || resp.has_focus() {
+                        let plate = phantom::slant(bar, phantom::SKEW);
+                        phantom::quad(painter, plate, p.hover, Stroke::NONE);
+                    }
+                    let fg = if selected { p.sel_fg } else { p.text };
+                    let sub = if selected { p.sel_fg } else { p.subtle };
+                    let mark = if is_dir && !selected { p.accent } else { sub };
+                    let y = rect.center().y;
+                    paint_icon(
+                        painter,
+                        Rect::from_center_size(Pos2::new(rect.left() + 20.0, y), Vec2::splat(14.0)),
+                        if is_dir { Icon::Folder } else { Icon::File },
+                        Stroke::new(1.4_f32, mark),
+                        mark,
+                    );
+                    let cell = |x: f32, anchor: Align2, text: &str, color: Color32, max: f32| {
+                        let font = FontId::proportional(13.0);
+                        phantom::text(painter, Pos2::new(x, y), anchor, text, font, color, max);
+                    };
+                    let room = columns[0] - 90.0 - name_x;
+                    cell(name_x, Align2::LEFT_CENTER, &name, fg, room);
+                    if !is_dir {
+                        let size_text = archive::format_size(size, german);
+                        cell(columns[0], Align2::RIGHT_CENTER, &size_text, sub, 90.0);
+                    }
+                    if let Some(packed) = comp.filter(|_| !is_dir) {
+                        let text = archive::format_size(packed, german);
+                        cell(columns[1], Align2::RIGHT_CENTER, &text, sub, 100.0);
+                        let ratio = ratio_percent(size, packed);
+                        let text = ratio.map_or_else(|| "—".to_owned(), |r| format!("{r}%"));
+                        cell(columns[2], Align2::RIGHT_CENTER, &text, sub, 48.0);
+                        if let Some(ratio) = ratio {
+                            let track = Rect::from_min_size(
+                                Pos2::new(columns[2] - 92.0, y - 4.0),
+                                Vec2::new(40.0, 8.0),
+                            );
+                            let line = Stroke::new(1.0_f32, sub);
+                            let plate = phantom::slant(track, 4.0);
+                            phantom::quad(painter, plate, Color32::TRANSPARENT, line);
+                            let part = ratio.clamp(0, 100) as f32 / 100.0;
+                            if part > 0.0 {
+                                let mut filled = track;
+                                // The slant adds 4 px; the filled area stays proportional.
+                                filled.set_width(4.0 + (track.width() - 4.0) * part);
+                                let color = if selected { p.sel_fg } else { phantom::RED };
+                                let plate = phantom::slant(filled, 4.0);
+                                phantom::quad(painter, plate, color, Stroke::NONE);
+                            }
+                        }
+                    }
+                    self.row_clicked(&resp, key, is_dir);
+                }
+            });
+    }
+
     fn show_breadcrumb_bar(&mut self, ctx: &egui::Context, p: Palette) {
         egui::TopBottomPanel::top("rb-breadcrumb")
             .exact_height(28.0)
@@ -1032,28 +1410,28 @@ impl RicebaleApp {
                 ui.painter().text(
                     Pos2::new(header_rect.left() + 34.0, header_rect.center().y),
                     Align2::LEFT_CENTER,
-                    self.head("Name"),
+                    self.t("Name"),
                     FontId::proportional(12.5),
                     p.subtle,
                 );
                 ui.painter().text(
                     Pos2::new(col_size, header_rect.center().y),
                     Align2::RIGHT_CENTER,
-                    self.head("Size"),
+                    self.t("Size"),
                     FontId::proportional(12.5),
                     p.subtle,
                 );
                 ui.painter().text(
                     Pos2::new(col_comp, header_rect.center().y),
                     Align2::RIGHT_CENTER,
-                    self.head("Compressed"),
+                    self.t("Compressed"),
                     FontId::proportional(12.5),
                     p.subtle,
                 );
                 ui.painter().text(
                     Pos2::new(col_ratio + 42.0, header_rect.center().y),
                     Align2::RIGHT_CENTER,
-                    self.head("Ratio"),
+                    self.t("Ratio"),
                     FontId::proportional(12.5),
                     p.subtle,
                 );
@@ -1066,18 +1444,7 @@ impl RicebaleApp {
                                 Vec2::new(ui.available_width(), 28.0),
                                 Sense::click(),
                             );
-                            let (path_key, name, is_dir, size, comp) = match &row {
-                                ViewRow::Dir { full_path, name } => {
-                                    (full_path.clone(), name.clone(), true, 0, None)
-                                }
-                                ViewRow::File { entry, name } => (
-                                    entry.path.clone(),
-                                    name.clone(),
-                                    false,
-                                    entry.size,
-                                    entry.compressed_size,
-                                ),
-                            };
+                            let (path_key, name, is_dir, size, comp) = row_parts(row);
                             let selected = self.selected.contains(&path_key);
                             resp.widget_info(|| {
                                 WidgetInfo::labeled(WidgetType::Button, true, name.clone())
@@ -1138,15 +1505,8 @@ impl RicebaleApp {
                                         FontId::proportional(12.5),
                                         sub,
                                     );
-                                    let ratio = if size > 0 {
-                                        format!(
-                                            "{}%",
-                                            ((1.0 - (cs as f64 / size as f64)) * 100.0).round()
-                                                as i32
-                                        )
-                                    } else {
-                                        "—".to_owned()
-                                    };
+                                    let ratio = ratio_percent(size, cs)
+                                        .map_or_else(|| "—".to_owned(), |r| format!("{r}%"));
                                     ui.painter().text(
                                         Pos2::new(col_ratio + 42.0, rect.center().y),
                                         Align2::RIGHT_CENTER,
@@ -1156,13 +1516,7 @@ impl RicebaleApp {
                                     );
                                 }
                             }
-                            if resp.double_clicked() && is_dir {
-                                self.current_dir = path_key;
-                                self.selected.clear();
-                            } else if resp.clicked() {
-                                self.selected.clear();
-                                self.selected.insert(path_key);
-                            }
+                            self.row_clicked(&resp, path_key, is_dir);
                         }
                     });
             });
@@ -1175,7 +1529,7 @@ impl RicebaleApp {
         let mut keep = true;
         match &mut dialog {
             Dialog::Open(b) => {
-                egui::Window::new(self.t("Open archive"))
+                egui::Window::new(self.head("Open archive"))
                     .collapsible(false)
                     .default_size([520.0, 360.0])
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1188,7 +1542,14 @@ impl RicebaleApp {
                         let mut picked = None;
                         render_browser(ui, b, self.t("Folder"), self.t("Up"), p, &mut picked);
                         ui.separator();
-                        if ui.button(self.t("Cancel")).clicked() {
+                        if phantom::dialog_button(
+                            ui,
+                            self.skin == Theme::Phantom,
+                            self.t("Cancel"),
+                            false,
+                        )
+                        .clicked()
+                        {
                             keep = false;
                         }
                         if let Some(path) = picked {
@@ -1198,7 +1559,7 @@ impl RicebaleApp {
                     });
             }
             Dialog::Extract { dir, only } => {
-                egui::Window::new(self.t("Extract to folder"))
+                egui::Window::new(self.head("Extract to folder"))
                     .collapsible(false)
                     .default_size([520.0, 380.0])
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1212,7 +1573,13 @@ impl RicebaleApp {
                         render_browser(ui, dir, self.t("Folder"), self.t("Up"), p, &mut unused);
                         ui.separator();
                         ui.horizontal(|ui| {
-                            if ui.button(self.t("Extract")).clicked()
+                            if phantom::dialog_button(
+                                ui,
+                                self.skin == Theme::Phantom,
+                                self.t("Extract"),
+                                true,
+                            )
+                            .clicked()
                                 && let Some(ap) = self.archive_path.clone()
                             {
                                 let dest = dir.dir.clone();
@@ -1233,7 +1600,14 @@ impl RicebaleApp {
                                     }
                                 }
                             }
-                            if ui.button(self.t("Cancel")).clicked() {
+                            if phantom::dialog_button(
+                                ui,
+                                self.skin == Theme::Phantom,
+                                self.t("Cancel"),
+                                false,
+                            )
+                            .clicked()
+                            {
                                 keep = false;
                             }
                         });
@@ -1244,7 +1618,7 @@ impl RicebaleApp {
                 output,
                 format,
             } => {
-                egui::Window::new(self.t("Create archive"))
+                egui::Window::new(self.head("Create archive"))
                     .collapsible(false)
                     .default_size([480.0, 220.0])
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1274,7 +1648,14 @@ impl RicebaleApp {
                         );
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
-                            if ui.button(self.t("Create")).clicked() {
+                            if phantom::dialog_button(
+                                ui,
+                                self.skin == Theme::Phantom,
+                                self.t("Create"),
+                                true,
+                            )
+                            .clicked()
+                            {
                                 let src = PathBuf::from(source.trim());
                                 let out = PathBuf::from(output.trim());
                                 match archive::create_archive(&[src], &out, *format) {
@@ -1295,7 +1676,14 @@ impl RicebaleApp {
                                     }
                                 }
                             }
-                            if ui.button(self.t("Cancel")).clicked() {
+                            if phantom::dialog_button(
+                                ui,
+                                self.skin == Theme::Phantom,
+                                self.t("Cancel"),
+                                false,
+                            )
+                            .clicked()
+                            {
                                 keep = false;
                             }
                         });
@@ -1311,7 +1699,7 @@ impl RicebaleApp {
                         ctx.load_texture("ricebale-icon", image, egui::TextureOptions::LINEAR)
                     });
                 }
-                egui::Window::new(self.t("About RiceBale"))
+                egui::Window::new(self.head("About RiceBale"))
                     .collapsible(false)
                     .resizable(false)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1322,25 +1710,41 @@ impl RicebaleApp {
                     )
                     .show(ctx, |ui| {
                         ui.vertical_centered(|ui| {
-                            if let Some(tex) = &self.icon_tex {
+                            if self.skin == Theme::Phantom {
+                                let at = ui
+                                    .allocate_exact_size(Vec2::splat(72.0), Sense::hover())
+                                    .0
+                                    .center();
+                                let line = Stroke::new(2.0_f32, p.text);
+                                phantom::star(ui.painter(), at, 36.0, phantom::RED, line);
+                                phantom::star(ui.painter(), at, 16.0, phantom::PAPER, Stroke::NONE);
+                            } else if let Some(tex) = &self.icon_tex {
                                 ui.image((tex.id(), Vec2::splat(72.0)));
                             }
                             ui.add_space(6.0);
                             ui.label(
                                 RichText::new(format!("RiceBale {}", env!("CARGO_PKG_VERSION")))
                                     .strong()
+                                    .color(p.text)
                                     .size(16.0),
                             );
                             ui.label(self.t("A small riceable archive manager for RiceBowl."));
                             ui.add_space(10.0);
-                            if ui.button(self.t("OK")).clicked() {
+                            if phantom::dialog_button(
+                                ui,
+                                self.skin == Theme::Phantom,
+                                self.t("OK"),
+                                true,
+                            )
+                            .clicked()
+                            {
                                 keep = false;
                             }
                         });
                     });
             }
             Dialog::Shortcuts => {
-                egui::Window::new(self.t("Keyboard shortcuts"))
+                egui::Window::new(self.head("Keyboard shortcuts"))
                     .collapsible(false)
                     .resizable(false)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1361,19 +1765,27 @@ impl RicebaleApp {
                                     ("Backspace", "Up"),
                                     ("Ctrl+Q", "Quit"),
                                 ] {
-                                    ui.label(RichText::new(self.sc(k)).monospace().strong());
+                                    let key = RichText::new(self.sc(k)).monospace().strong();
+                                    ui.label(key.color(p.text));
                                     ui.label(self.t(desc));
                                     ui.end_row();
                                 }
                             });
                         ui.add_space(10.0);
-                        if ui.button(self.t("Close")).clicked() {
+                        if phantom::dialog_button(
+                            ui,
+                            self.skin == Theme::Phantom,
+                            self.t("Close"),
+                            false,
+                        )
+                        .clicked()
+                        {
                             keep = false;
                         }
                     });
             }
             Dialog::Message { title, text } => {
-                egui::Window::new(self.t(title))
+                egui::Window::new(self.head(title))
                     .collapsible(false)
                     .resizable(false)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1385,7 +1797,14 @@ impl RicebaleApp {
                     .show(ctx, |ui| {
                         ui.label(text.as_str());
                         ui.add_space(10.0);
-                        if ui.button(self.t("OK")).clicked() {
+                        if phantom::dialog_button(
+                            ui,
+                            self.skin == Theme::Phantom,
+                            self.t("OK"),
+                            true,
+                        )
+                        .clicked()
+                        {
                             keep = false;
                         }
                     });
@@ -1398,18 +1817,27 @@ impl RicebaleApp {
 }
 
 impl eframe::App for RicebaleApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        phantom::fix_input(ctx, raw);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_system_scheme(ctx);
         self.handle_keyboard(ctx);
         self.update_title(ctx);
+        let own_frame = self.skin == Theme::Phantom;
+        phantom::sync_frame(ctx, own_frame);
 
         let p = skin::palette(self.skin, self.dark);
         match self.skin {
             Theme::Luna => self.show_luna_chrome(ctx, p),
             Theme::Macos => self.show_meridian_chrome(ctx, p),
+            Theme::Phantom => self.show_phantom(ctx, p),
             _ => self.show_win10_chrome(ctx, p),
         }
-        self.show_table(ctx, p);
+        if self.skin != Theme::Phantom {
+            self.show_table(ctx, p);
+        }
         self.show_dialogs(ctx, p);
 
         if let Some((msg, until)) = &self.toast {
@@ -1423,7 +1851,18 @@ impl eframe::App for RicebaleApp {
                     egui::Order::Foreground,
                     egui::Id::new("rb-toast"),
                 ));
-                painter.rect_filled(pill, CornerRadius::same(6), Color32::from_black_alpha(190));
+                let pill = if self.skin == Theme::Phantom {
+                    // Above the status strip.
+                    let pill = pill.translate(Vec2::new(0.0, -14.0));
+                    let line = Stroke::new(2.0_f32, phantom::RED);
+                    let plate = phantom::slant(pill, phantom::SKEW);
+                    phantom::quad(&painter, plate, phantom::INK, line);
+                    pill
+                } else {
+                    let shade = Color32::from_black_alpha(190);
+                    painter.rect_filled(pill, CornerRadius::same(6), shade);
+                    pill
+                };
                 painter.text(
                     pill.center(),
                     Align2::CENTER_CENTER,
@@ -1436,11 +1875,58 @@ impl eframe::App for RicebaleApp {
             }
         }
 
+        if own_frame {
+            phantom::edges(ctx);
+        }
+
         if let Some(started) = self.bench_started.take() {
             eprintln!("first_frame_ms={}", started.elapsed().as_millis());
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
+}
+
+/// Path, shown name, folder flag, size and packed size of a table row.
+fn row_parts(row: ViewRow) -> (String, String, bool, u64, Option<u64>) {
+    match row {
+        ViewRow::Dir { full_path, name } => (full_path, name, true, 0, None),
+        ViewRow::File { entry, name } => {
+            (entry.path, name, false, entry.size, entry.compressed_size)
+        }
+    }
+}
+
+/// Space saved in percent; unknown for empty files.
+fn ratio_percent(size: u64, packed: u64) -> Option<i32> {
+    (size > 0).then(|| ((1.0 - packed as f64 / size as f64) * 100.0).round() as i32)
+}
+
+/// One slanted breadcrumb tag; the current folder is crimson.
+fn crumb(
+    ui: &mut egui::Ui,
+    label: &str,
+    font: FontId,
+    current: bool,
+    p: Palette,
+) -> egui::Response {
+    let max = 220.0;
+    let width = phantom::text_width(ui.ctx(), label, font.clone()).min(max) + 30.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label.to_owned()));
+    let (fill, ink) = if current {
+        (phantom::RED, phantom::PAPER)
+    } else if resp.hovered() || resp.has_focus() {
+        (phantom::COAL, phantom::PAPER)
+    } else {
+        (phantom::PAPER, phantom::INK)
+    };
+    let body = rect.shrink2(Vec2::new(1.0, 3.0));
+    let line = if current { p.border } else { phantom::INK };
+    let line = Stroke::new(2.0_f32, line);
+    phantom::quad(ui.painter(), phantom::slant(body, 6.0), fill, line);
+    let center = Align2::CENTER_CENTER;
+    phantom::text(ui.painter(), body.center(), center, label, font, ink, max);
+    resp.on_hover_text(label)
 }
 
 fn render_browser(
@@ -1686,6 +2172,13 @@ fn paint_icon(painter: &egui::Painter, r: Rect, icon: Icon, stroke: Stroke, fill
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ratio_is_the_saved_share_and_unknown_for_empty_files() {
+        assert_eq!(ratio_percent(200, 50), Some(75));
+        assert_eq!(ratio_percent(100, 110), Some(-10));
+        assert_eq!(ratio_percent(0, 8), None);
+    }
 
     #[test]
     fn every_ui_string_has_a_german_translation() {
