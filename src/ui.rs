@@ -133,6 +133,8 @@ pub struct RicebaleApp {
     system_dark: Option<bool>,
     initial_scheme_rx: Option<mpsc::Receiver<Option<bool>>>,
     _scheme_watcher: system_scheme::Watcher,
+    active_theme: Option<crate::active_theme::ActiveTheme>,
+    theme_watcher: Option<crate::active_theme::Watcher>,
 
     archive_path: Option<PathBuf>,
     archive_format: Option<ArchiveFormat>,
@@ -178,6 +180,8 @@ impl RicebaleApp {
             system_dark,
             initial_scheme_rx: Some(initial_scheme_rx),
             _scheme_watcher: system_scheme::Watcher::start(ctx.clone()),
+            active_theme: crate::active_theme::load(),
+            theme_watcher: crate::active_theme::Watcher::start(ctx.clone()),
             archive_path: None,
             archive_format: None,
             archive_file_size: 0,
@@ -299,7 +303,14 @@ impl RicebaleApp {
     fn apply_theme_and_dark(&mut self, ctx: &egui::Context) {
         self.dark = Self::compute_dark(self.skin, self.settings.appearance, self.system_dark, ctx);
         skin::load_fonts_async(ctx.clone(), self.skin);
-        skin::apply_visuals(ctx, self.skin, self.dark);
+        let custom = (self.settings.theme == Theme::System)
+            .then_some(self.active_theme.as_ref())
+            .flatten();
+        skin::apply_visuals_with_palette(
+            ctx,
+            self.skin,
+            skin::palette_with_override(self.skin, self.dark, custom),
+        );
     }
 
     fn poll_system_scheme(&mut self, ctx: &egui::Context) {
@@ -330,6 +341,11 @@ impl RicebaleApp {
             self.refresh_rice(ctx);
         }
         self.was_focused = focused;
+        if self.theme_watcher.as_ref().is_some_and(|w| w.take_changed()) {
+            self.active_theme = crate::active_theme::load();
+            self.refresh_rice(ctx);
+            self.apply_theme_and_dark(ctx);
+        }
         if let Some(dark) = self._scheme_watcher.take_change() {
             self.refresh_rice(ctx);
             self.system_dark = Some(dark);
@@ -1828,7 +1844,10 @@ impl eframe::App for RicebaleApp {
         let own_frame = self.skin == Theme::Phantom;
         phantom::sync_frame(ctx, own_frame);
 
-        let p = skin::palette(self.skin, self.dark);
+        let custom = (self.settings.theme == Theme::System)
+            .then_some(self.active_theme.as_ref())
+            .flatten();
+        let p = skin::palette_with_override(self.skin, self.dark, custom);
         match self.skin {
             Theme::Luna => self.show_luna_chrome(ctx, p),
             Theme::Macos => self.show_meridian_chrome(ctx, p),
